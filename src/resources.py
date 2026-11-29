@@ -112,6 +112,12 @@ def measure(fit, predict, n_params=None):
             "predict_s": round(t2 - t1, 1), "predict_cpu_s": round(c2 - c1, 1),
             "peak_ram_mb": ram.peak_mb,
             "n_params": n_params if n_params is not None else count_params(model)}
+    inner = model.steps[-1][1] if hasattr(model, "steps") else model
+    n_iter, max_iter = getattr(inner, "n_iter_", None), getattr(inner, "max_iter", None)
+    if n_iter is not None:                      # iterations used; converged = stopped before max_iter
+        info["n_iter"] = int(np.max(n_iter))
+        if max_iter:
+            info["converged"] = bool(info["n_iter"] < max_iter)
     try:
         info["size_mb"] = size_mb(model)
     except Exception:           # objects that cannot be pickled
