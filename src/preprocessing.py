@@ -40,6 +40,17 @@ DOMAIN_STOPWORDS_SEED = (
     "also", "however", "may", "can", "et", "al",
 )
 
+# Final list chosen in notebook 03 (section 3): the 21 words above + 41 generic "paper" words whose class
+# ratio is < 1.7 (inflected and lemma forms). 62 words in total. Negations are never in it.
+DOMAIN_STOPWORDS = DOMAIN_STOPWORDS_SEED + (
+    "use", "used", "using", "base", "based", "include", "including", "included",
+    "provide", "provides", "provided", "improve", "improves", "improved",
+    "demonstrate", "demonstrates", "demonstrated", "introduce", "introduces", "introduced",
+    "address", "addresses", "addressed", "compare", "compared", "approaches",
+    "work", "well", "different", "various", "multiple", "significant", "significantly",
+    "new", "first", "one", "two", "via", "due", "often", "performance",
+)
+
 _URL_RE = re.compile(r"https?://\S+|www\.\S+")
 _MATH_RE = re.compile(r"\$\$[^$]{1,500}\$\$|\$[^$]{1,300}\$")
 _TOKEN_RE = re.compile(r"[^\W_]+(?:'[^\W_]+)?")          # letters and digits, keeps "don't"
