@@ -12,7 +12,8 @@ Two levels, built from the title and the abstract of each paper:
    tokens, stop words, then optionally stemming or lemmatization.
 
 Choices made on purpose (all of them are compared in notebook 03):
-  * hyphens split the word ("self-supervised" -> "self", "supervised"), they are not glued;
+  * hyphens split the word ("self-supervised" -> "self", "supervised"), they are not glued,
+    except between a letter and a digit ("ResNet-50" -> "resnet50", "GPT-4" -> "gpt4");
   * numbers INSIDE words are kept ("3d", "gpt4", "l1"): only standalone numbers are dropped;
   * negations ("not", "no", "nor", "...n't") are removed from the standard stop word list;
   * everything that is learned from the data (stop word lists by frequency, vocabulary, IDF)
@@ -43,6 +44,8 @@ _MATH_RE = re.compile(r"\$\$[^$]{1,500}\$\$|\$[^$]{1,300}\$")
 _TOKEN_RE = re.compile(r"[^\W_]+(?:'[^\W_]+)?")          # letters and digits, keeps "don't"
 _POSSESSIVE_RE = re.compile(r"(?<=\w)'s\b")
 _HYPHEN_RE = re.compile(r"(?<=\w)-(?=\w)")
+# hyphen between a letter and a digit ("ResNet-50", "GPT-4", "3-D"): glued, so the number stays inside the word
+_NUMBER_HYPHEN_RE = re.compile(r"(?<=[^\W\d_])-(?=\d)|(?<=\d)-(?=[^\W\d_])")
 
 
 # ------------------------------------------------------------------ 1. light cleaning
@@ -86,11 +89,15 @@ def build_stopwords(base=None, keep_negations: bool = True, extra=()) -> set[str
     return words | set(extra)
 
 
-def tokenize(text: str, glue_hyphens: bool = False) -> list[str]:
-    """Lowercase tokens made of letters and digits. Hyphens split the word unless `glue_hyphens`."""
+def tokenize(text: str, glue_hyphens: bool = False, glue_number_hyphens: bool = True) -> list[str]:
+    """Lowercase tokens made of letters and digits. Hyphens split the word ("self-supervised" -> "self",
+    "supervised") unless `glue_hyphens`. A hyphen between a letter and a digit is glued anyway
+    (`glue_number_hyphens`): "ResNet-50" -> "resnet50", "GPT-4" -> "gpt4", "3-D" -> "3d"."""
     text = text.lower().replace("’", "'")
     if glue_hyphens:
         text = _HYPHEN_RE.sub("", text)
+    elif glue_number_hyphens:
+        text = _NUMBER_HYPHEN_RE.sub("", text)
     return _TOKEN_RE.findall(_POSSESSIVE_RE.sub("", text))
 
 
@@ -228,7 +235,7 @@ def vocabulary_steps(texts, stopwords, domain_stopwords=(), lemmas=None) -> pd.D
 
     measure("light-cleaned text, split on spaces", (t.split() for t in texts))
     measure("+ lowercase", (t.lower().split() for t in texts))
-    measure("+ tokenization (letters and digits; hyphens and punctuation split)", (tokenize(t) for t in texts))
+    measure("+ tokenization (letters and digits; hyphens and punctuation split; ResNet-50 -> resnet50)", (tokenize(t) for t in texts))
     measure("+ drop standalone numbers", (filter_tokens(tokenize(t), min_len=1) for t in texts))
     measure("+ drop one-character tokens", (filter_tokens(tokenize(t)) for t in texts))
     measure("+ standard stop words (negations kept)", (filter_tokens(tokenize(t), std) for t in texts))
