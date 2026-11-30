@@ -176,6 +176,156 @@ def apply_title_decisions(df: pd.DataFrame, review_csv: str | Path):
     return out, len(df) - len(out)
 
 
+# ------------------------------------------------------------------------------ 3. near duplicates (Jaccard)
+import re
+
+SHINGLE_K = 5
+
+
+def shingles(text: str, k: int = SHINGLE_K) -> set:
+    """Set of groups of k consecutive words (lowercase letters and digits only)."""
+    words = re.findall(r"[a-z0-9]+", str(text).lower())
+    return {" ".join(words[i:i + k]) for i in range(max(1, len(words) - k + 1))}
+
+
+def near_duplicate_pairs(df: pd.DataFrame, lsh_threshold: float = 0.5, num_perm: int = 128, k: int = SHINGLE_K,
+                         id_col: str = "arxiv_id", text_col: str = "abstract") -> pd.DataFrame:
+    """Pairs of papers whose abstracts share many word k-grams, with their EXACT Jaccard similarity.
+
+    A MinHash fingerprint of every abstract goes in an LSH index (candidates with Jaccard >= about `lsh_threshold`),
+    then the exact Jaccard of every candidate pair is computed on the sets of k-word shingles.
+    `id_1` is the older paper (by `published`, then id) when `published` is in `df`.
+    Returns id_1, id_2, jaccard (sorted from the highest). Take `lsh_threshold` lower than the threshold you may use:
+    the LSH index finds the pairs close to its threshold only with some probability.
+    """
+    from datasketch import MinHash, MinHashLSH
+    try:
+        from tqdm.auto import tqdm
+    except ImportError:                                   # no progress bar
+        tqdm = lambda x, **kw: x
+
+    rank = {}
+    if "published" in df:
+        rank = {i: r for r, i in enumerate(_order(df)[id_col])}
+    lsh = MinHashLSH(threshold=lsh_threshold, num_perm=num_perm)
+    mins = {}
+    for pid, text in tqdm(zip(df[id_col], df[text_col]), total=len(df), desc="fingerprints"):
+        m = MinHash(num_perm=num_perm)
+        m.update_batch([s.encode("utf8") for s in shingles(text, k)])
+        lsh.insert(pid, m)
+        mins[pid] = m
+    cand = set()
+    for pid, m in tqdm(mins.items(), desc="candidates"):
+        for other in lsh.query(m):
+            if other != pid:
+                cand.add((pid, other) if pid < other else (other, pid))
+    del lsh, mins
+    text_of = dict(zip(df[id_col], df[text_col]))
+    cache, rows = {}, []
+    for a, b in tqdm(cand, desc="exact Jaccard"):
+        for x in (a, b):
+            if x not in cache:
+                cache[x] = shingles(text_of[x], k)
+        sa, sb = cache[a], cache[b]
+        if rank and rank[a] > rank[b]:
+            a, b = b, a
+        rows.append({"id_1": a, "id_2": b, "jaccard": round(len(sa & sb) / len(sa | sb), 3)})
+    out = pd.DataFrame(rows, columns=["id_1", "id_2", "jaccard"])
+    return out.sort_values(["jaccard", "id_1", "id_2"], ascending=[False, True, True]).reset_index(drop=True)
+
+
+def split_of_year(year: int, train_end: int = 2024, val_year: int = 2025, test_year: int = 2026) -> str:
+    return "train" if year <= train_end else "val" if year == val_year else "test" if year == test_year else "other"
+
+
+def enrich_pairs(pairs: pd.DataFrame, df: pd.DataFrame, label_col: str = "technique_label", **split_years) -> pd.DataFrame:
+    """Adds to the pairs: published, split (by the year of `published`), label and title of both papers."""
+    info = df.set_index("arxiv_id")
+    out = pairs.copy()
+    for n in ("1", "2"):
+        ids = out[f"id_{n}"]
+        out[f"published_{n}"] = info.loc[ids, "published"].str[:10].to_numpy()
+        out[f"split_{n}"] = [split_of_year(int(p[:4]), **split_years) for p in out[f"published_{n}"]]
+        out[f"label_{n}"] = info.loc[ids, label_col].to_numpy() if label_col in info else ""
+        out[f"title_{n}"] = info.loc[ids, "title"].to_numpy()
+    return out
+
+
+def near_duplicate_groups(pairs: pd.DataFrame, threshold: float) -> pd.Series:
+    """Groups of papers linked by pairs with Jaccard >= threshold (a chain a-b, b-c is ONE group). id -> group number."""
+    parent = {}
+
+    def find(x):
+        parent.setdefault(x, x)
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    for a, b in pairs.loc[pairs["jaccard"] >= threshold, ["id_1", "id_2"]].itertuples(index=False):
+        parent[find(a)] = find(b)
+    roots = {x: find(x) for x in list(parent)}
+    codes = {r: i + 1 for i, r in enumerate(dict.fromkeys(roots.values()))}
+    return pd.Series({x: codes[r] for x, r in roots.items()}, dtype="int64")
+
+
+def drop_near_duplicates(df: pd.DataFrame, pairs: pd.DataFrame, threshold: float):
+    """Keeps the earliest paper (by `published`, then id) of every group of near duplicates.
+    Returns (clean_df, dropped) where `dropped` lists the removed papers with their group and the paper kept instead."""
+    groups = near_duplicate_groups(pairs, threshold)
+    if groups.empty:
+        return df.copy(), df.iloc[0:0].assign(group_id=[], kept_instead=[])
+    sub = _order(df[df["arxiv_id"].isin(groups.index)]).copy()
+    sub["group_id"] = sub["arxiv_id"].map(groups)
+    sub["kept_instead"] = sub.groupby("group_id")["arxiv_id"].transform("first")
+    dropped = sub[sub["arxiv_id"] != sub["kept_instead"]]
+    return df[~df["arxiv_id"].isin(dropped["arxiv_id"])].copy(), dropped
+
+
+def threshold_table(pairs: pd.DataFrame, df: pd.DataFrame, thresholds=(0.5, 0.6, 0.7, 0.75, 0.8, 0.85, 0.9, 0.95, 1.0),
+                    label_col: str = "technique_label", **split_years) -> pd.DataFrame:
+    """What every threshold would do: pairs, groups, papers removed (and from which split), pairs across splits."""
+    rich = enrich_pairs(pairs, df, label_col, **split_years)
+    rows = []
+    for t in thresholds:
+        p = rich[rich["jaccard"] >= t]
+        groups = near_duplicate_groups(pairs, t)
+        cross = lambda s1, s2: int((((p["split_1"] == s1) & (p["split_2"] == s2)) | ((p["split_1"] == s2) & (p["split_2"] == s1))).sum())
+        _, dropped = drop_near_duplicates(df, pairs, t)
+        sp_dropped = dropped["published"].str[:4].astype(int).map(lambda y: split_of_year(y, **split_years)).value_counts()
+        rows.append({"threshold": t, "pairs": len(p), "groups": groups.nunique(), "papers removed": len(dropped),
+                     "largest group": int(groups.value_counts().max()) if len(groups) else 0,
+                     "removed from train": int(sp_dropped.get("train", 0)), "removed from val": int(sp_dropped.get("val", 0)),
+                     "removed from test": int(sp_dropped.get("test", 0)),
+                     "pairs train-val": cross("train", "val"), "pairs train-test": cross("train", "test"), "pairs val-test": cross("val", "test"),
+                     "pairs with different label": int((p["label_1"] != p["label_2"]).sum())})
+    return pd.DataFrame(rows).set_index("threshold")
+
+
+def show_examples(pairs: pd.DataFrame, df: pd.DataFrame, bands=((0.5, 0.6), (0.6, 0.7), (0.7, 0.8), (0.8, 0.9), (0.9, 1.01)),
+                  n: int = 3, seed: int = 42, chars: int = 350, label_col: str = "technique_label") -> None:
+    """Prints, for every band of Jaccard, n random pairs side by side: dates, labels, titles, the words that are in only one
+    of the two abstracts and the beginning of the abstracts. To choose the threshold by eye."""
+    info = df.set_index("arxiv_id")
+    for lo, hi in bands:
+        band = pairs[(pairs["jaccard"] >= lo) & (pairs["jaccard"] < hi)]
+        print("=" * 110)
+        print(f"JACCARD {lo:.2f} - {min(hi, 1.0):.2f}: {len(band)} pairs")
+        for _, r in band.sample(min(n, len(band)), random_state=seed).iterrows():
+            a, b = info.loc[r["id_1"]], info.loc[r["id_2"]]
+            wa, wb = re.findall(r"[a-z0-9]+", a["abstract"].lower()), re.findall(r"[a-z0-9]+", b["abstract"].lower())
+            only_a = [w for w in dict.fromkeys(wa) if w not in set(wb)][:14]
+            only_b = [w for w in dict.fromkeys(wb) if w not in set(wa)][:14]
+            lab = lambda x: x[label_col] if label_col in x else x.get("primary_category", "")
+            print(f"\n--- Jaccard {r['jaccard']:.3f}")
+            print(f"A {r['id_1']} ({str(a['published'])[:10]}, {lab(a)}): {a['title']}")
+            print(f"B {r['id_2']} ({str(b['published'])[:10]}, {lab(b)}): {b['title']}")
+            print(f"   words only in A: {' '.join(only_a)}")
+            print(f"   words only in B: {' '.join(only_b)}")
+            print(f"   A: {a['abstract'][:chars]}")
+            print(f"   B: {b['abstract'][:chars]}")
+
+
 def main(argv=None) -> int:
     import argparse
     ap = argparse.ArgumentParser(description="Write the duplicate review files for the dataset CSV.")
