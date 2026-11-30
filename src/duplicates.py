@@ -9,8 +9,14 @@ Workflow (run on the full table, BEFORE the train/validation/test split):
    or to keep only the latest copy; default: earliest copy) or, alternatively, with
    `apply_title_decisions` (rows marked `drop = 1` in the CSV).
 
+3. Near duplicates           -> `near_duplicate_pairs` finds the pairs of abstracts with a high Jaccard
+   similarity of word 5-grams (MinHash + LSH, then the exact Jaccard); `threshold_table`,
+   `show_examples` and `enrich_pairs` help to choose the threshold; `drop_near_duplicates`
+   removes every paper that has an earlier near duplicate (connected groups, the earliest
+   paper by `published` and id is kept).
+
 Nothing is decided silently: every function returns statistics and the review files list
-every row involved. Both steps only use text equality / similarity, never the labels.
+every row involved. All steps only use text equality / similarity, never the labels.
 """
 from __future__ import annotations
 
