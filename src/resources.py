@@ -146,8 +146,20 @@ def hardware_info():
     return info
 
 
+_HW = None
+
+
+def current_hardware():
+    global _HW
+    if _HW is None:
+        _HW = hardware_info()
+    return _HW
+
+
 def update_json(path, key, values):
-    """Add or replace one entry of a small JSON file (costs of the pipeline steps)."""
+    """Add or replace one entry of a small JSON file (costs of the pipeline steps).
+    The cpu (and gpu, if any) of the machine that measured it is added to the entry."""
     data = json.load(open(path)) if os.path.exists(path) else {}
-    data[key] = values
+    hw = current_hardware()
+    data[key] = {**values, "cpu": hw.get("cpu"), **({"gpu": hw["gpu"]} if hw.get("gpu") else {})}
     json.dump(data, open(path, "w"), indent=2)
