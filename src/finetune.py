@@ -154,6 +154,8 @@ def fine_tune(run_dir, hf_id, tok_tr, y_tr, tok_va, y_va, classes, pad_id, *, ep
 
     Files in run_dir: config.json, state.json (history), ckpt_last.pt (removed at the end unless keep_state),
     epoch{n}.pt (fp16 weights), val_logits_epoch{n}.npy.
+    `tok_va=None` (and `y_va=None`): no validation at all, for the final model trained on train + validation; the
+    weights of every epoch are saved and the last one is the final model.
     `max_steps` is for tests only (stops after that many optimizer steps in total and does not mark the run finished).
     """
     import torch
@@ -162,14 +164,15 @@ def fine_tune(run_dir, hf_id, tok_tr, y_tr, tok_va, y_va, classes, pad_id, *, ep
     device = "cuda" if torch.cuda.is_available() else "cpu"
     use_amp = device == "cuda"
     ids_tr, types_tr = tok_tr
-    ids_va, types_va = tok_va
-    y_tr, y_va = np.asarray(y_tr), np.asarray(y_va)
+    ids_va, types_va = tok_va if tok_va is not None else (None, None)      # tok_va=None: final model, no validation (see below)
+    y_tr = np.asarray(y_tr)
+    y_va = None if y_va is None else np.asarray(y_va)
     len_tr = np.array([len(x) for x in ids_tr])
     steps_per_epoch = math.ceil(len(ids_tr) / batch_size)
     total_steps = epochs * steps_per_epoch
 
     cfg = dict(hf_id=hf_id, epochs=epochs, lr=lr, batch_size=batch_size, warmup=warmup, weight_decay=weight_decay, clip=clip,
-               weight_mode=weight_mode, seed=seed, n_train=len(ids_tr), n_val=len(ids_va), steps_per_epoch=steps_per_epoch,
+               weight_mode=weight_mode, seed=seed, n_train=len(ids_tr), n_val=0 if ids_va is None else len(ids_va), steps_per_epoch=steps_per_epoch,
                max_len_seen=int(len_tr.max()), classes=list(classes))
     cfg_file, state_file, ckpt_file = f"{run_dir}/config.json", f"{run_dir}/state.json", f"{run_dir}/ckpt_last.pt"
     if os.path.exists(cfg_file):
@@ -271,7 +274,15 @@ def fine_tune(run_dir, hf_id, tok_tr, y_tr, tok_va, y_va, classes, pad_id, *, ep
                 break
             save_ckpt(); t_ckpt = time.time()                          # epoch trained, validation still to do
 
-        if not os.path.exists(logits_file):                            # validation + weights of this epoch
+        if ids_va is None:                                             # final model: only the weights of this epoch are saved
+            if not os.path.exists(f"{run_dir}/epoch{epoch + 1}.pt"):
+                _atomic_save({"state_dict": {k: v.half() if v.is_floating_point() else v for k, v in model.state_dict().items()},
+                              "classes": list(classes), "hf_id": hf_id, "epoch": epoch + 1}, f"{run_dir}/epoch{epoch + 1}.pt")
+                state["history"] = [h for h in state["history"] if h["epoch"] != epoch + 1] + [
+                    {"epoch": epoch + 1, "fit_s_at_end": round(state["fit_s"], 1)}]
+                if verbose:
+                    print(f"=== epoch {epoch + 1} done, weights saved | {state['fit_s'] / 60:.0f} min trained", flush=True)
+        elif not os.path.exists(logits_file):                          # validation + weights of this epoch
             t0 = time.time()
             lg = predict_logits(model, ids_va, types_va, pad_id, device, use_amp=use_amp)
             pred_s = time.time() - t0
