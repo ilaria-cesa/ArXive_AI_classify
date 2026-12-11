@@ -1,15 +1,11 @@
 # Txt_lab — Classifying arXiv AI papers by technique
 
-Project for the TM&S course 2026-27 (prof. Marco Viviani). We study about 642,000 arXiv papers on artificial
-intelligence (2015-2026) and classify each paper, from its **title and abstract**, into the technique it
+We study about 642,000 arXiv papers on artificial intelligence (2015-2026) and classify each paper, from its **title and abstract**, into the technique it
 belongs to. Topic modeling over time and a benchmark on a public dataset complete the project.
-
-> **Status: work in progress.** Classification, final test, explainability (bonus) and the analysis of the
-> performance drop are done. Topic modeling over time, the benchmark on a public dataset and the report are still to do.
 
 ## The task
 
-Seven technique classes, built from the arXiv category codes with a deterministic rule (`src/label_mapping.py`):
+Seven technique classes, built from the arXiv category codes:
 
 | Class | arXiv categories (examples) |
 |---|---|
@@ -129,17 +125,3 @@ The difference between the two is significant (1.56 points). SciBERT is not eval
   `cs.LG`/`cs.AI` (no `cs.CL`). Papers whose primary category is `cs.CL` are classified well (8% error), those where `cs.CL` is only a secondary
   category are ambiguous (about 30% error).
 - **The explanations are faithful.** Removing the 10 words judged most important changes the predicted class for 53% (TF-IDF) and 39% (SciBERT) of the papers, against 2-4% with random words.
-- **The score drops with time** (rolling origin, TF-IDF + LinearSVC trained on all earlier years): macro-F1 is stable around 79 for the test years 2021-2023, then 78.1 (2024), 75.1 (2025), 70.8 (2026). The drop is concentrated in the classes tied to language models and agents
-  (NLP, General, Multi-Agent, IR); Computer Vision and Robotics are stable. New words explain very little: what changes is the frequency and the use of known words (for example `agentic`, `grpo`, `rollout`).
-
-## Limitations
-
-- The test year is not complete (until October 2026).
-- Embedding models were trained with logistic regression on the whole training set; LinearSVC on the whole training set did not fit in the memory of the free Colab.
-- ModernBERT was only fine-tuned with the capped training set.
-- Explanations and drift analyses are descriptive: they use the validation year (08) and the test year (09) to understand results, and change no choice.
-- Resource measurements come from machines of different types (free Colab), so times are indicative.
-
-## Authors
-
-Ilaria Cesa and a teammate, TM&S 2026-27.
